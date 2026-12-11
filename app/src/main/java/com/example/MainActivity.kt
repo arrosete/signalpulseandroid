@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Wifi
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.KernelInspectorSheet
 import com.example.ui.screens.BluetoothScreen
 import com.example.ui.screens.CellularScreen
 import com.example.ui.screens.DashboardScreen
@@ -89,10 +91,8 @@ class MainActivity : ComponentActivity() {
                 ) { permissions ->
                     val locationGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
                     if (locationGranted) {
-                        viewModel.repository.wifiProvider.refreshCurrentConnection()
+                        viewModel.repository.resyncAllAgents()
                         viewModel.repository.triggerWifiScan()
-                        viewModel.repository.cellularProvider.refreshCellularInfo()
-                        viewModel.repository.gnssProvider.start()
                     }
                 }
 
@@ -126,6 +126,8 @@ class MainActivity : ComponentActivity() {
                 val gnssState by viewModel.gnssState.collectAsState()
                 val bluetoothState by viewModel.bluetoothState.collectAsState()
                 val logs by viewModel.filteredLogs.collectAsState()
+                val kernelDiagnostics by viewModel.kernelDiagnostics.collectAsState()
+                val showKernelInspector by viewModel.showKernelInspector.collectAsState()
 
                 val wifiSearchQuery by viewModel.wifiSearchQuery.collectAsState()
                 val wifiBandFilter by viewModel.wifiBandFilter.collectAsState()
@@ -179,6 +181,16 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             actions = {
+                                IconButton(
+                                    onClick = { viewModel.openKernelInspector() },
+                                    modifier = Modifier.testTag("topbar_kernel_inspector_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Memory,
+                                        contentDescription = "Open Kernel Inspector",
+                                        tint = if (kernelDiagnostics.isPaused) Color(0xFFF59E0B) else EmeraldSignal
+                                    )
+                                }
                                 IconButton(
                                     onClick = { viewModel.takeSnapshot() },
                                     modifier = Modifier.testTag("topbar_snapshot_button")
@@ -263,7 +275,9 @@ class MainActivity : ComponentActivity() {
                                 onNavigateTab = { viewModel.setTab(it) },
                                 onTakeSnapshot = { viewModel.takeSnapshot() },
                                 onToggleDemoMode = { viewModel.toggleDemoMode() },
-                                isDemoMode = isDemoMode
+                                isDemoMode = isDemoMode,
+                                kernelDiagnostics = kernelDiagnostics,
+                                onOpenKernelInspector = { viewModel.openKernelInspector() }
                             )
                             NavigationTab.WIFI -> WifiScreen(
                                 connectionState = wifiState,
@@ -278,7 +292,7 @@ class MainActivity : ComponentActivity() {
                             NavigationTab.CELLULAR -> CellularScreen(
                                 cellularState = cellularState,
                                 cellTowers = cellTowers,
-                                onRefresh = { viewModel.repository.cellularProvider.refreshCellularInfo() },
+                                onRefresh = { viewModel.repository.refreshCellular() },
                                 onUpdateCarrierConfig = { msg, transform ->
                                     viewModel.updateCellularCarrierConfig(msg, transform)
                                 },
@@ -312,14 +326,24 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+
+                if (showKernelInspector) {
+                    KernelInspectorSheet(
+                        diagnostics = kernelDiagnostics,
+                        onDismiss = { viewModel.closeKernelInspector() },
+                        onTogglePause = { viewModel.toggleKernelPaused() },
+                        onStepOnce = { viewModel.stepKernelOnce() },
+                        onResyncAll = { viewModel.resyncAllAgents() },
+                        onClearTransitions = { viewModel.clearKernelTransitions() },
+                        onClearFaults = { viewModel.clearKernelFaults() }
+                    )
+                }
             }
         }
     }
 
     override fun onResume() {
         super.onResume()
-        viewModel.repository.wifiProvider.refreshCurrentConnection()
-        viewModel.repository.cellularProvider.refreshCellularInfo()
-        viewModel.repository.gnssProvider.start()
+        viewModel.repository.resyncAllAgents()
     }
 }

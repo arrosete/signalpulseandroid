@@ -1,170 +1,268 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.data.kernel.AiWorld
+import com.example.data.kernel.Blackboard
+import com.example.data.kernel.BluetoothCommand
+import com.example.data.kernel.CellularCommand
+import com.example.data.kernel.CopeResult
+import com.example.data.kernel.GnssCommand
+import com.example.data.kernel.KernelDiagnosticsSnapshot
+import com.example.data.kernel.SignalBbKeys
+import com.example.data.kernel.SignalRfAgentFactory
+import com.example.data.kernel.WifiCommand
+import com.example.data.kernel.copeCatching
 import com.example.data.local.SignalLogEntity
 import com.example.data.local.SignalScopeDatabase
 import com.example.data.model.BluetoothState
 import com.example.data.model.CellTowerData
+import com.example.data.model.CellularCarrierConfig
 import com.example.data.model.CellularConnectionState
 import com.example.data.model.GnssConnectionState
+import com.example.data.model.GnssConstellation
 import com.example.data.model.SignalType
 import com.example.data.model.WifiAccessPoint
 import com.example.data.model.WifiBandDistribution
 import com.example.data.model.WifiConnectionState
-import com.example.data.model.applyCarrierConfig
 import com.example.data.telemetry.BluetoothTelemetryProvider
 import com.example.data.telemetry.CellularTelemetryProvider
 import com.example.data.telemetry.GnssTelemetryProvider
-import com.example.data.telemetry.SimulationDataProvider
 import com.example.data.telemetry.WifiTelemetryProvider
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 
+/**
+ * SignalRepository backed by the native Kotlin Copeland & Dominatus runtime kernel.
+ *
+ * All four RF hardware providers operate behind strict Copeland boundaries,
+ * orchestrated by autonomous Dominatus HFSM agents writing to a single versioned Blackboard.
+ */
 class SignalRepository(private val context: Context) {
     private val database = SignalScopeDatabase.getDatabase(context)
     private val logDao = database.signalLogDao()
 
+    // Underlying Android hardware boundary adapters
     val wifiProvider = WifiTelemetryProvider(context)
     val cellularProvider = CellularTelemetryProvider(context)
     val gnssProvider = GnssTelemetryProvider(context)
     val bluetoothProvider = BluetoothTelemetryProvider(context)
 
-    private val scope = CoroutineScope(Dispatchers.Default)
-
-    // Demo Mode: allows inspecting rich signals on emulators / virtualized test environments
+    // Reactive UI projections populated deterministically from the Dominatus Blackboard
     private val _isDemoMode = MutableStateFlow(false)
     val isDemoMode: StateFlow<Boolean> = _isDemoMode.asStateFlow()
 
-    fun toggleDemoMode() {
-        _isDemoMode.value = !_isDemoMode.value
+    private val _wifiConnection = MutableStateFlow(WifiConnectionState())
+    val wifiConnection: StateFlow<WifiConnectionState> = _wifiConnection.asStateFlow()
+
+    private val _wifiScanResults = MutableStateFlow<List<WifiAccessPoint>>(emptyList())
+    val wifiScanResults: StateFlow<List<WifiAccessPoint>> = _wifiScanResults.asStateFlow()
+
+    private val _wifiBandDistribution = MutableStateFlow(WifiBandDistribution())
+    val wifiBandDistribution: StateFlow<WifiBandDistribution> = _wifiBandDistribution.asStateFlow()
+
+    private val _cellularCarrierConfig = MutableStateFlow(CellularCarrierConfig())
+    val cellularCarrierConfig: StateFlow<CellularCarrierConfig> = _cellularCarrierConfig.asStateFlow()
+
+    private val _cellularState = MutableStateFlow(CellularConnectionState())
+    val cellularState: StateFlow<CellularConnectionState> = _cellularState.asStateFlow()
+
+    private val _cellTowers = MutableStateFlow<List<CellTowerData>>(emptyList())
+    val cellTowers: StateFlow<List<CellTowerData>> = _cellTowers.asStateFlow()
+
+    private val _enabledGnssConstellations = MutableStateFlow(GnssConstellation.DEFAULT_ENABLED_CONSTELLATIONS)
+    val enabledGnssConstellations: StateFlow<Set<GnssConstellation>> = _enabledGnssConstellations.asStateFlow()
+
+    private val _gnssState = MutableStateFlow(GnssConnectionState())
+    val gnssState: StateFlow<GnssConnectionState> = _gnssState.asStateFlow()
+
+    private val _bluetoothState = MutableStateFlow(BluetoothState())
+    val bluetoothState: StateFlow<BluetoothState> = _bluetoothState.asStateFlow()
+
+    // Dominatus runtime kernel (AiWorld + versioned Blackboard + 4 RF HFSM agents)
+    val blackboard: Blackboard = Blackboard().also { SignalBbKeys.registerAll(it) }
+
+    val kernelWorld: AiWorld = AiWorld(
+        tickIntervalMs = 250L,
+        blackboard = blackboard,
+        onAfterTick = ::projectBlackboardToFlows
+    ).apply {
+        registerAgent(SignalRfAgentFactory.createWifiAgent(context, wifiProvider))
+        registerAgent(SignalRfAgentFactory.createCellularAgent(context, cellularProvider))
+        registerAgent(SignalRfAgentFactory.createGnssAgent(context, gnssProvider))
+        registerAgent(SignalRfAgentFactory.createBluetoothAgent(context, bluetoothProvider))
     }
 
-    fun setDemoMode(enabled: Boolean) {
-        _isDemoMode.value = enabled
-    }
-
-    val wifiConnection: StateFlow<WifiConnectionState> = combine(
-        wifiProvider.connectionState,
-        _isDemoMode
-    ) { live, demo ->
-        if (demo) SimulationDataProvider.getSampleWifiConnection() else live
-    }.stateIn(scope, SharingStarted.Eagerly, WifiConnectionState())
-
-    val wifiScanResults: StateFlow<List<WifiAccessPoint>> = combine(
-        wifiProvider.scanResults,
-        _isDemoMode
-    ) { live, demo ->
-        if (demo || live.isEmpty()) {
-            if (demo) SimulationDataProvider.getSampleWifiScanResults() else live
-        } else {
-            live
-        }
-    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
-
-    val wifiBandDistribution: StateFlow<WifiBandDistribution> = combine(
-        wifiProvider.bandDistribution,
-        wifiScanResults,
-        _isDemoMode
-    ) { liveDist, scanResults, demo ->
-        if (demo) {
-            SimulationDataProvider.getSampleBandDistribution(scanResults)
-        } else if (liveDist.channelCounts.isEmpty() && scanResults.isNotEmpty()) {
-            SimulationDataProvider.getSampleBandDistribution(scanResults)
-        } else {
-            liveDist
-        }
-    }.stateIn(scope, SharingStarted.Eagerly, WifiBandDistribution())
-
-    val cellularCarrierConfig = cellularProvider.carrierConfig
-
-    val cellularState: StateFlow<CellularConnectionState> = combine(
-        cellularProvider.connectionState,
-        _isDemoMode,
-        cellularProvider.carrierConfig
-    ) { live, demo, config ->
-        val baseState = if (demo) SimulationDataProvider.getSampleCellular() else live
-        baseState.applyCarrierConfig(config)
-    }.stateIn(scope, SharingStarted.Eagerly, CellularConnectionState())
-
-    val cellTowers: StateFlow<List<CellTowerData>> = combine(
-        cellularProvider.cellTowers,
-        _isDemoMode,
-        cellularProvider.carrierConfig
-    ) { live, demo, config ->
-        val baseTowers = if (demo) SimulationDataProvider.getSampleCellTowers() else live
-        baseTowers.applyCarrierConfig(config)
-    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
-
-    val enabledGnssConstellations: StateFlow<Set<com.example.data.model.GnssConstellation>> =
-        gnssProvider.enabledConstellations
-
-    val gnssState: StateFlow<GnssConnectionState> = combine(
-        gnssProvider.gnssState,
-        _isDemoMode,
-        gnssProvider.enabledConstellations
-    ) { live, demo, enabledConsts ->
-        if (demo) {
-            SimulationDataProvider.getSampleGnss().applyConstellationFilter(enabledConsts)
-        } else {
-            live.applyConstellationFilter(enabledConsts)
-        }
-    }.stateIn(scope, SharingStarted.Eagerly, GnssConnectionState())
-
-    val bluetoothState: StateFlow<BluetoothState> = combine(
-        bluetoothProvider.bluetoothState,
-        _isDemoMode
-    ) { live, demo ->
-        if (demo) SimulationDataProvider.getSampleBluetooth() else live
-    }.stateIn(scope, SharingStarted.Eagerly, BluetoothState())
+    val kernelDiagnostics: StateFlow<KernelDiagnosticsSnapshot> = kernelWorld.diagnostics
 
     val allLogs: Flow<List<SignalLogEntity>> = logDao.getAllLogs()
 
     fun getLogsByType(type: SignalType): Flow<List<SignalLogEntity>> =
         logDao.getLogsByType(type.name)
 
+    private fun projectBlackboardToFlows(world: AiWorld) {
+        val bb = world.blackboard
+        _isDemoMode.value = bb.getOrDefault(SignalBbKeys.DemoMode, false)
+        _wifiConnection.value = bb.getOrDefault(SignalBbKeys.WifiConnection, WifiConnectionState())
+        _wifiScanResults.value = bb.getOrDefault(SignalBbKeys.WifiScanResults, emptyList())
+        _wifiBandDistribution.value = bb.getOrDefault(SignalBbKeys.WifiBandDist, WifiBandDistribution())
+        _cellularCarrierConfig.value = bb.getOrDefault(SignalBbKeys.CellularConfig, CellularCarrierConfig())
+        _cellularState.value = bb.getOrDefault(SignalBbKeys.CellularConnection, CellularConnectionState())
+        _cellTowers.value = bb.getOrDefault(SignalBbKeys.CellularTowers, emptyList())
+        _enabledGnssConstellations.value = bb.getOrDefault(
+            SignalBbKeys.GnssEnabledConstellations,
+            GnssConstellation.DEFAULT_ENABLED_CONSTELLATIONS
+        )
+        _gnssState.value = bb.getOrDefault(SignalBbKeys.GnssTelemetry, GnssConnectionState())
+        _bluetoothState.value = bb.getOrDefault(SignalBbKeys.BluetoothTelemetry, BluetoothState())
+    }
+
     fun startAllTelemetry() {
-        wifiProvider.start()
-        cellularProvider.start()
-        gnssProvider.start()
-        bluetoothProvider.start()
+        kernelWorld.startLoop()
     }
 
     fun stopAllTelemetry() {
+        kernelWorld.stopLoop()
         wifiProvider.stop()
         cellularProvider.stop()
         gnssProvider.stop()
         bluetoothProvider.stop()
     }
 
-    fun triggerWifiScan() = wifiProvider.triggerScan()
-    fun triggerBluetoothScan() = bluetoothProvider.startScan()
-    fun stopBluetoothScan() = bluetoothProvider.stopScan()
-    fun toggleGnssConstellation(constellation: com.example.data.model.GnssConstellation) =
-        gnssProvider.toggleConstellation(constellation)
-    fun setGnssConstellations(constellations: Set<com.example.data.model.GnssConstellation>) =
-        gnssProvider.setEnabledConstellations(constellations)
-    fun refreshGnssReceiver(): Boolean = gnssProvider.refreshGnss()
-    fun coldStartGnssReceiver(): Boolean = gnssProvider.coldStartAndReacquireGnss()
-    fun setGnssFullTracking(enabled: Boolean) = gnssProvider.setFullTrackingEnabled(enabled)
-    fun setGnssDebugLogPaused(paused: Boolean) = gnssProvider.setDebugLogPaused(paused)
-    fun clearGnssDebugLog() = gnssProvider.clearDebugLog()
-    fun updateCellularCarrierConfig(transform: (com.example.data.model.CellularCarrierConfig) -> com.example.data.model.CellularCarrierConfig) =
-        cellularProvider.updateCarrierConfig(transform)
-    fun resetCellularCarrierConfig() = cellularProvider.resetCarrierConfig()
+    fun toggleDemoMode() {
+        setDemoMode(!_isDemoMode.value)
+    }
 
+    fun setDemoMode(enabled: Boolean) {
+        _isDemoMode.value = enabled
+        kernelWorld.setDemoModeFlag(enabled)
+        blackboard.set(SignalBbKeys.DemoMode, enabled, "Kernel")
+        kernelWorld.requestImmediateTick()
+    }
+
+    // Kernel Inspector interactive time & diagnostic controls
+    fun toggleKernelPaused(): Boolean = kernelWorld.togglePaused()
+
+    fun stepKernelOnce() {
+        kernelWorld.stepOnce()
+    }
+
+    fun resyncAllAgents() {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.WIFI_AGENT_ID, WifiCommand.ForceResync)
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.CELLULAR_AGENT_ID, CellularCommand.RefreshNow)
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.GNSS_AGENT_ID, GnssCommand.ForceResync)
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.BLUETOOTH_AGENT_ID, BluetoothCommand.ForceResync)
+        kernelWorld.requestImmediateTick()
+    }
+
+    fun clearKernelTransitions() {
+        kernelWorld.clearTransitions()
+    }
+
+    fun clearKernelFaults() {
+        kernelWorld.clearFaults()
+    }
+
+    // Wi-Fi commands routed through WifiAgent HFSM
+    fun refreshWifi() {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.WIFI_AGENT_ID, WifiCommand.RefreshNow)
+        kernelWorld.requestImmediateTick()
+    }
+
+    fun triggerWifiScan(): Boolean {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.WIFI_AGENT_ID, WifiCommand.RequestScan)
+        kernelWorld.requestImmediateTick()
+        return true
+    }
+
+    // Cellular commands routed through CellularAgent HFSM
+    fun refreshCellular() {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.CELLULAR_AGENT_ID, CellularCommand.RefreshNow)
+        kernelWorld.requestImmediateTick()
+    }
+
+    fun updateCellularCarrierConfig(transform: (CellularCarrierConfig) -> CellularCarrierConfig) {
+        kernelWorld.enqueueCommand(
+            SignalRfAgentFactory.CELLULAR_AGENT_ID,
+            CellularCommand.UpdateConfig(transform)
+        )
+        kernelWorld.requestImmediateTick()
+    }
+
+    fun resetCellularCarrierConfig() {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.CELLULAR_AGENT_ID, CellularCommand.ResetConfig)
+        kernelWorld.requestImmediateTick()
+    }
+
+    // GNSS commands routed through GnssAgent HFSM
+    fun startOrRefreshGnssAgent() {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.GNSS_AGENT_ID, GnssCommand.ForceResync)
+        kernelWorld.requestImmediateTick()
+    }
+
+    fun toggleGnssConstellation(constellation: GnssConstellation) {
+        kernelWorld.enqueueCommand(
+            SignalRfAgentFactory.GNSS_AGENT_ID,
+            GnssCommand.ToggleConstellation(constellation)
+        )
+        kernelWorld.requestImmediateTick()
+    }
+
+    fun setGnssConstellations(constellations: Set<GnssConstellation>) {
+        kernelWorld.enqueueCommand(
+            SignalRfAgentFactory.GNSS_AGENT_ID,
+            GnssCommand.SetConstellations(constellations)
+        )
+        kernelWorld.requestImmediateTick()
+    }
+
+    fun refreshGnssReceiver(): Boolean {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.GNSS_AGENT_ID, GnssCommand.RefreshXtra)
+        kernelWorld.requestImmediateTick()
+        return true
+    }
+
+    fun coldStartGnssReceiver(): Boolean {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.GNSS_AGENT_ID, GnssCommand.ColdStartReset)
+        kernelWorld.requestImmediateTick()
+        return true
+    }
+
+    fun setGnssFullTracking(enabled: Boolean) {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.GNSS_AGENT_ID, GnssCommand.SetFullTracking(enabled))
+        kernelWorld.requestImmediateTick()
+    }
+
+    fun setGnssDebugLogPaused(paused: Boolean) {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.GNSS_AGENT_ID, GnssCommand.SetDebugLogPaused(paused))
+        kernelWorld.requestImmediateTick()
+    }
+
+    fun clearGnssDebugLog() {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.GNSS_AGENT_ID, GnssCommand.ClearDebugLog)
+        kernelWorld.requestImmediateTick()
+    }
+
+    // Bluetooth commands routed through BluetoothAgent HFSM
+    fun triggerBluetoothScan(): Boolean {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.BLUETOOTH_AGENT_ID, BluetoothCommand.StartDiscovery)
+        kernelWorld.requestImmediateTick()
+        return true
+    }
+
+    fun stopBluetoothScan() {
+        kernelWorld.enqueueCommand(SignalRfAgentFactory.BLUETOOTH_AGENT_ID, BluetoothCommand.StopDiscovery)
+        kernelWorld.requestImmediateTick()
+    }
+
+    // Room snapshot persistence behind Copeland strict boundary
     suspend fun recordAllCurrentSignals() {
-        val currentWifi = wifiConnection.value
-        val currentCell = cellularState.value
-        val currentGnss = gnssState.value
-        val currentBt = bluetoothState.value
+        val currentWifi = blackboard.getOrDefault(SignalBbKeys.WifiConnection, WifiConnectionState())
+        val currentWifiAps = blackboard.getOrDefault(SignalBbKeys.WifiScanResults, emptyList())
+        val currentCell = blackboard.getOrDefault(SignalBbKeys.CellularConnection, CellularConnectionState())
+        val currentGnss = blackboard.getOrDefault(SignalBbKeys.GnssTelemetry, GnssConnectionState())
+        val currentBt = blackboard.getOrDefault(SignalBbKeys.BluetoothTelemetry, BluetoothState())
 
         val logsToInsert = mutableListOf<SignalLogEntity>()
 
@@ -181,8 +279,8 @@ class SignalRepository(private val context: Context) {
                     details = "Ch ${currentWifi.channel} (${currentWifi.frequencyMhz} MHz, ${currentWifi.band}, ${currentWifi.channelWidth}) | ${currentWifi.wifiStandard} | SNR ${currentWifi.snrDb} dB | ${currentWifi.securityProtocol} | RTT: ${currentWifi.rttProtocol} | Speed ${currentWifi.linkSpeedMbps} Mbps | IP ${currentWifi.ipAddress}"
                 )
             )
-        } else if (wifiScanResults.value.isNotEmpty()) {
-            val topAp = wifiScanResults.value.first()
+        } else if (currentWifiAps.isNotEmpty()) {
+            val topAp = currentWifiAps.first()
             logsToInsert.add(
                 SignalLogEntity(
                     signalType = SignalType.WIFI.name,
@@ -254,7 +352,19 @@ class SignalRepository(private val context: Context) {
         }
 
         if (logsToInsert.isNotEmpty()) {
-            logDao.insertAll(logsToInsert)
+            val persistRes = copeCatching("History", "ROOM_INSERT") {
+                logDao.insertAll(logsToInsert)
+            }
+            when (persistRes) {
+                is CopeResult.Ok -> {
+                    blackboard.set(
+                        SignalBbKeys.LastSnapshotSummary,
+                        "Saved ${logsToInsert.size} RF records at tick #${kernelWorld.currentTickCount()}",
+                        "HistoryBoundary"
+                    )
+                }
+                is CopeResult.Err -> kernelWorld.recordFault(persistRes.error)
+            }
         }
     }
 

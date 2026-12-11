@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.kernel.getOrElse
 import com.example.data.model.CellularUtils
 import com.example.data.model.GnssBandUtils
 import com.example.data.model.GnssConstellation
@@ -282,6 +283,136 @@ class ExampleRobolectricTest {
         assertTrue(debug.clockState.hasClockData)
         assertTrue(debug.callbackLogs.isNotEmpty())
     }
+
+    @Test
+    fun `copeland primitives enforce Option CopeResult and bounded FixedRingBuffer laws`() {
+        val someOpt = com.example.data.kernel.Option.fromNullable("Wi-Fi 7")
+        val noneOpt = com.example.data.kernel.Option.fromNullable<String>(null)
+        assertTrue(someOpt.isSome)
+        assertTrue(noneOpt.isNone)
+        assertEquals("Wi-Fi 7!", someOpt.map { "$it!" }.getOrNull())
+        assertEquals("Fallback", noneOpt.getOrElse { "Fallback" })
+
+        val okRes = com.example.data.kernel.copeCatching("Wi-Fi", "TEST_OK") { 42 }
+        assertTrue(okRes.isOk)
+        assertEquals(42, okRes.getOrNull())
+
+        val errRes = com.example.data.kernel.copeCatching("Wi-Fi", "TEST_ERR") {
+            throw SecurityException("Location permission required")
+        }
+        assertTrue(errRes.isErr)
+        assertEquals("TEST_ERR_PERMISSION", errRes.errorOrNull()?.code)
+
+        val ring = com.example.data.kernel.FixedRingBuffer<Int>(3)
+        ring.push(1)
+        ring.push(2)
+        ring.push(3)
+        ring.push(4)
+        assertEquals(listOf(4, 3, 2), ring.snapshot())
+    }
+
+    @Test
+    fun `dominatus AiWorld executes iterator HFSM Push Pop Wait UtilityRule and versioned Blackboard`() {
+        val keyCounter = com.example.data.kernel.BbKey<Int>("Test.Counter", "Int", "Test")
+        val rootState = com.example.data.kernel.StateId("Root")
+        val subState = com.example.data.kernel.StateId("SubTask")
+        val urgentState = com.example.data.kernel.StateId("UrgentOverride")
+
+        var triggerUrgent = false
+        val bb = com.example.data.kernel.Blackboard()
+        bb.register(keyCounter, com.example.data.kernel.Option.Some(0), "TestAgent")
+
+        val agent = com.example.data.kernel.AiAgent(
+            id = "TestAgent",
+            domain = "Test",
+            initialState = rootState,
+            stateHandlers = mapOf(
+                rootState to { world, _ ->
+                    sequence {
+                        world.blackboard.set(keyCounter, 1, "TestAgent")
+                        yield(com.example.data.kernel.AiStep.Push(subState, "Start sub-routine"))
+                        world.blackboard.set(keyCounter, 3, "TestAgent")
+                        yield(com.example.data.kernel.AiStep.Yield)
+                    }
+                },
+                subState to { world, _ ->
+                    sequence {
+                        world.blackboard.set(keyCounter, 2, "TestAgent")
+                        yield(com.example.data.kernel.AiStep.Yield)
+                        yield(com.example.data.kernel.AiStep.Pop("Done sub-routine"))
+                    }
+                },
+                urgentState to { _, _ ->
+                    sequence {
+                        while (triggerUrgent) {
+                            yield(com.example.data.kernel.AiStep.Yield)
+                        }
+                        yield(com.example.data.kernel.AiStep.Pop("Urgent cleared"))
+                    }
+                }
+            ),
+            utilityRules = listOf(
+                com.example.data.kernel.UtilityRule(
+                    id = "Test.Urgent",
+                    targetState = urgentState,
+                    reason = "Urgent flag high",
+                    pushAsSubState = true
+                ) { _, _ -> if (triggerUrgent) 0.99f else 0f }
+            )
+        )
+
+        val world = com.example.data.kernel.AiWorld(blackboard = bb)
+        world.registerAgent(agent)
+
+        // Tick 1: Boots Root -> sets 1 -> Push(SubTask) -> sets 2 -> Yield
+        world.tick(250L)
+        assertEquals(subState, agent.activeState)
+        assertEquals(listOf(rootState, subState), agent.stateStackIds())
+        assertEquals(2, bb.get(keyCounter).getOrNull())
+        assertEquals(2L, bb.revisionOf(keyCounter))
+
+        // Tick 2: SubTask Pops -> Root resumes -> sets 3 -> Yield
+        world.tick(250L)
+        assertEquals(rootState, agent.activeState)
+        assertEquals(3, bb.get(keyCounter).getOrNull())
+
+        // Tick 3: UtilityRule preempts with UrgentOverride sub-state
+        triggerUrgent = true
+        world.tick(250L)
+        assertEquals(urgentState, agent.activeState)
+        assertEquals(listOf(rootState, urgentState), agent.stateStackIds())
+
+        // Tick 4: Clearing flag lets UrgentOverride pop back to Root
+        triggerUrgent = false
+        world.tick(250L)
+        assertEquals(rootState, agent.activeState)
+    }
+
+    @Test
+    fun `signalRepository runs all four RF agents on Dominatus kernel and switches Demo Mode via utility preemption`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = com.example.data.repository.SignalRepository(context)
+
+        // Synchronous deterministic boot tick
+        repo.kernelWorld.tick(250L)
+        val diagBoot = repo.kernelDiagnostics.value
+        assertEquals(4, diagBoot.agents.size)
+        assertTrue(diagBoot.tickCount >= 1L)
+
+        // Enable Demo Mode -> UtilityRules push DemoSimulation on all 4 RF agents
+        repo.setDemoMode(true)
+        repo.kernelWorld.tick(250L)
+
+        val diagDemo = repo.kernelDiagnostics.value
+        assertTrue(diagDemo.demoModeActive)
+        assertTrue(diagDemo.agents.all { it.activeState == "DemoSimulation" })
+        assertTrue(repo.wifiConnection.value.isConnected)
+        assertTrue(repo.wifiScanResults.value.isNotEmpty())
+        assertTrue(repo.cellularState.value.isAvailable)
+        assertTrue(repo.gnssState.value.satellitesInView > 0)
+        assertTrue(repo.bluetoothState.value.totalCount > 0)
+    }
 }
+
 
 

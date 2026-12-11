@@ -1,5 +1,6 @@
 package com.example.data.telemetry
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import android.telephony.CellInfo
@@ -60,6 +61,7 @@ class CellularTelemetryProvider(private val context: Context) {
         unregisterCallbacks()
     }
 
+    @SuppressLint("MissingPermission")
     private fun syncWithSystemRadioSettings() {
         try {
             val resolver = context.contentResolver
@@ -143,6 +145,7 @@ class CellularTelemetryProvider(private val context: Context) {
         }
     }
 
+    @SuppressLint("MissingPermission")
     fun refreshCellularInfo() {
         scope.launch {
             syncWithSystemRadioSettings()
@@ -245,15 +248,15 @@ class CellularTelemetryProvider(private val context: Context) {
         var sccCounter = 0
 
         for (info in cells) {
-            val connStatus = info.cellConnectionStatus
-            val isPrimaryServing = connStatus == CellInfo.CONNECTION_PRIMARY_SERVING ||
+            val connStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.cellConnectionStatus else 0
+            val isPrimaryServing = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && connStatus == CellInfo.CONNECTION_PRIMARY_SERVING) ||
                 (info.isRegistered && activeCarrierFreqs.none { it.componentRole.startsWith("PCC") })
-            val isSecondaryServing = connStatus == CellInfo.CONNECTION_SECONDARY_SERVING ||
+            val isSecondaryServing = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && connStatus == CellInfo.CONNECTION_SECONDARY_SERVING) ||
                 (info.isRegistered && !isPrimaryServing)
 
-            when (info) {
-                is CellInfoNr -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info is CellInfoNr -> {
+                    run {
                         val ss = info.cellSignalStrength as? CellSignalStrengthNr
                         val id = info.cellIdentity as? android.telephony.CellIdentityNr
                         val dbm = ss?.dbm ?: -105
@@ -337,20 +340,20 @@ class CellularTelemetryProvider(private val context: Context) {
                         }
                     }
                 }
-                is CellInfoLte -> {
+                info is CellInfoLte -> {
                     val ss = info.cellSignalStrength
                     val id = info.cellIdentity
                     val dbm = ss.dbm
                     val level = ss.level
-                    val rsrp = ss.rsrp.takeIf { it != CellInfo.UNAVAILABLE }
-                    val rsrq = ss.rsrq.takeIf { it != CellInfo.UNAVAILABLE }
-                    val rssnr = ss.rssnr.takeIf { it != CellInfo.UNAVAILABLE }
-                    val cqi = ss.cqi.takeIf { it != CellInfo.UNAVAILABLE }
+                    val rsrp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ss.rsrp.takeIf { it != CellInfo.UNAVAILABLE } else null
+                    val rsrq = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ss.rsrq.takeIf { it != CellInfo.UNAVAILABLE } else null
+                    val rssnr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ss.rssnr.takeIf { it != CellInfo.UNAVAILABLE } else null
+                    val cqi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ss.cqi.takeIf { it != CellInfo.UNAVAILABLE } else null
                     val pci = id.pci.takeIf { it != CellInfo.UNAVAILABLE }
                     val tac = id.tac.takeIf { it != CellInfo.UNAVAILABLE }
                     val ci = id.ci.takeIf { it != CellInfo.UNAVAILABLE }?.toLong()
                     val earfcn = id.earfcn.takeIf { it != CellInfo.UNAVAILABLE }
-                    val bwKhz = id.bandwidth.takeIf { it != CellInfo.UNAVAILABLE }
+                    val bwKhz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.bandwidth.takeIf { it != CellInfo.UNAVAILABLE } else null
                     val bandInfo = earfcn?.let { CellularUtils.earfcnToBandInfo(it, bwKhz) }
 
                     val roleLabel = when {
@@ -419,10 +422,14 @@ class CellularTelemetryProvider(private val context: Context) {
                         primaryTac = tac
                         primaryCellId = ci
                         primaryEarfcn = earfcn
-                        primaryPlmn = "${id.mccString ?: ""}${id.mncString ?: ""}".ifBlank { null }
+                        primaryPlmn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            "${id.mccString ?: ""}${id.mncString ?: ""}".ifBlank { null }
+                        } else {
+                            null
+                        }
                     }
                 }
-                is CellInfoWcdma -> {
+                info is CellInfoWcdma -> {
                     val ss = info.cellSignalStrength
                     val id = info.cellIdentity
                     val dbm = ss.dbm
@@ -475,7 +482,7 @@ class CellularTelemetryProvider(private val context: Context) {
                         )
                     }
                 }
-                is CellInfoGsm -> {
+                info is CellInfoGsm -> {
                     val ss = info.cellSignalStrength
                     val id = info.cellIdentity
                     val arfcn = id.arfcn.takeIf { it != CellInfo.UNAVAILABLE }

@@ -705,7 +705,12 @@ class GnssTelemetryProvider(private val context: Context) {
         mainHandler.post {
             try {
                 val executor = ContextCompat.getMainExecutor(context)
-                locationManager.registerGnssStatusCallback(executor, gnssStatusCallback)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    locationManager.registerGnssStatusCallback(executor, gnssStatusCallback)
+                } else {
+                    @Suppress("DEPRECATION")
+                    locationManager.registerGnssStatusCallback(gnssStatusCallback, mainHandler)
+                }
                 lifecycleStatus = "REGISTERED_WAITING"
                 appendCallbackLog("CMD", "Registered GnssStatus.Callback on MainExecutor")
 

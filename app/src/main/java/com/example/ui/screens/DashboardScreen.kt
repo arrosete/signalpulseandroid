@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Wifi
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.kernel.KernelDiagnosticsSnapshot
 import com.example.data.model.BluetoothState
 import com.example.data.model.CellularConnectionState
 import com.example.data.model.GnssConnectionState
@@ -69,6 +71,8 @@ fun DashboardScreen(
     onTakeSnapshot: () -> Unit,
     onToggleDemoMode: () -> Unit,
     isDemoMode: Boolean,
+    kernelDiagnostics: KernelDiagnosticsSnapshot = KernelDiagnosticsSnapshot(),
+    onOpenKernelInspector: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -155,6 +159,61 @@ fun DashboardScreen(
                         color = Color(0xFF003549),
                         fontWeight = FontWeight.Bold
                     )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Copeland / Dominatus Runtime Kernel Live Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenKernelInspector)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("dashboard_kernel_inspector_button"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Default.Memory,
+                            contentDescription = "Open Kernel Inspector",
+                            tint = CyanNeon,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Dominatus HFSM Kernel",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${kernelDiagnostics.agents.size} agents • Tick #${kernelDiagnostics.tickCount} • Rev #${kernelDiagnostics.totalBlackboardRevisions}",
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(CyanNeon.copy(alpha = 0.16f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (kernelDiagnostics.isPaused) "PAUSED" else "INSPECT",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (kernelDiagnostics.isPaused) Color(0xFFF59E0B) else CyanNeon
+                        )
+                    }
                 }
             }
         }

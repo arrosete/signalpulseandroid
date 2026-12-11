@@ -3,10 +3,13 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.kernel.KernelDiagnosticsSnapshot
 import com.example.data.local.SignalLogEntity
 import com.example.data.model.BluetoothState
+import com.example.data.model.CellularCarrierConfig
 import com.example.data.model.CellularConnectionState
 import com.example.data.model.GnssConnectionState
+import com.example.data.model.GnssConstellation
 import com.example.data.model.SignalType
 import com.example.data.model.WifiAccessPoint
 import com.example.data.model.WifiBandDistribution
@@ -46,6 +49,11 @@ class SignalScopeViewModel(application: Application) : AndroidViewModel(applicat
     val cellTowers = repository.cellTowers
     val gnssState: StateFlow<GnssConnectionState> = repository.gnssState
     val bluetoothState: StateFlow<BluetoothState> = repository.bluetoothState
+    val kernelDiagnostics: StateFlow<KernelDiagnosticsSnapshot> = repository.kernelDiagnostics
+
+    // Kernel Inspector visibility
+    private val _showKernelInspector = MutableStateFlow(false)
+    val showKernelInspector: StateFlow<Boolean> = _showKernelInspector.asStateFlow()
 
     // Wi-Fi Filters
     val wifiSearchQuery = MutableStateFlow("")
@@ -106,30 +114,64 @@ class SignalScopeViewModel(application: Application) : AndroidViewModel(applicat
         _currentTab.value = tab
         when (tab) {
             NavigationTab.WIFI, NavigationTab.DASHBOARD -> {
-                repository.wifiProvider.refreshCurrentConnection()
+                repository.refreshWifi()
             }
             NavigationTab.GNSS -> {
-                repository.gnssProvider.start()
+                repository.startOrRefreshGnssAgent()
             }
             NavigationTab.CELLULAR -> {
-                repository.cellularProvider.refreshCellularInfo()
+                repository.refreshCellular()
             }
             else -> {}
         }
+    }
+
+    fun openKernelInspector() {
+        _showKernelInspector.value = true
+    }
+
+    fun closeKernelInspector() {
+        _showKernelInspector.value = false
+    }
+
+    fun toggleKernelPaused() {
+        val paused = repository.toggleKernelPaused()
+        viewModelScope.launch {
+            _userMessage.emit(if (paused) "Dominatus kernel paused (use Step +1 to inspect ticks)" else "Dominatus kernel resumed")
+        }
+    }
+
+    fun stepKernelOnce() {
+        repository.stepKernelOnce()
+    }
+
+    fun resyncAllAgents() {
+        repository.resyncAllAgents()
+        viewModelScope.launch {
+            _userMessage.emit("Resync command queued for all 4 RF agents")
+        }
+    }
+
+    fun clearKernelTransitions() {
+        repository.clearKernelTransitions()
+    }
+
+    fun clearKernelFaults() {
+        repository.clearKernelFaults()
     }
 
     fun toggleDemoMode() {
         repository.toggleDemoMode()
         val newState = repository.isDemoMode.value
         viewModelScope.launch {
-            _userMessage.emit(if (newState) "Demo Telemetry Mode Enabled" else "Live Hardware Telemetry Enabled")
+            _userMessage.emit(if (newState) "Demo Simulation Sub-State Active" else "Live Hardware Telemetry Active")
         }
     }
 
     fun triggerWifiScan() {
-        val triggered = repository.triggerWifiScan()
+        repository.triggerWifiScan()
         viewModelScope.launch {
-            _userMessage.emit(if (triggered) "Wi-Fi scan initiated..." else "Wi-Fi scan throttled by OS")
+            _userMessage.emit("WifiAgent pushed ActiveScan...")
         }
     }
 
@@ -137,11 +179,11 @@ class SignalScopeViewModel(application: Application) : AndroidViewModel(applicat
         val current = bluetoothState.value.isScanning
         if (current) {
             repository.stopBluetoothScan()
-            viewModelScope.launch { _userMessage.emit("Bluetooth scan stopped") }
+            viewModelScope.launch { _userMessage.emit("BluetoothAgent popped ActiveDiscovery") }
         } else {
-            val success = repository.triggerBluetoothScan()
+            repository.triggerBluetoothScan()
             viewModelScope.launch {
-                _userMessage.emit(if (success) "Scanning for BLE & Classic devices..." else "Bluetooth scan failed to start")
+                _userMessage.emit("BluetoothAgent pushed ActiveDiscovery...")
             }
         }
     }
@@ -149,7 +191,7 @@ class SignalScopeViewModel(application: Application) : AndroidViewModel(applicat
     fun takeSnapshot() {
         viewModelScope.launch {
             repository.recordAllCurrentSignals()
-            _userMessage.emit("Signals snapshot recorded to connection history")
+            _userMessage.emit("Blackboard snapshot recorded to connection history")
         }
     }
 
@@ -167,48 +209,42 @@ class SignalScopeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun toggleGnssConstellation(constellation: com.example.data.model.GnssConstellation) {
+    fun toggleGnssConstellation(constellation: GnssConstellation) {
         repository.toggleGnssConstellation(constellation)
-        val isNowEnabled = constellation in repository.enabledGnssConstellations.value
+        val willBeEnabled = constellation !in repository.enabledGnssConstellations.value
         viewModelScope.launch {
             _userMessage.emit(
-                if (isNowEnabled) "${constellation.displayName} enabled in analyzer + full tracking requested"
+                if (willBeEnabled) "${constellation.displayName} enabled in analyzer + full tracking requested"
                 else "${constellation.displayName} filtered from analyzer view"
             )
         }
     }
 
     fun enableAllGnssConstellations() {
-        repository.setGnssConstellations(com.example.data.model.GnssConstellation.ALL_ENABLED_CONSTELLATIONS)
+        repository.setGnssConstellations(GnssConstellation.ALL_ENABLED_CONSTELLATIONS)
         viewModelScope.launch {
             _userMessage.emit("All 7 GNSS constellations enabled + XTRA ephemeris injected")
         }
     }
 
     fun resetDefaultGnssConstellations() {
-        repository.setGnssConstellations(com.example.data.model.GnssConstellation.DEFAULT_ENABLED_CONSTELLATIONS)
+        repository.setGnssConstellations(GnssConstellation.DEFAULT_ENABLED_CONSTELLATIONS)
         viewModelScope.launch {
             _userMessage.emit("Reset to default GNSS constellation filter (GLONASS & BeiDou off)")
         }
     }
 
     fun refreshGnssReceiver() {
-        val injected = repository.refreshGnssReceiver()
+        repository.refreshGnssReceiver()
         viewModelScope.launch {
-            _userMessage.emit(
-                if (injected) "GNSS receiver restarted + XTRA ephemeris & time assistance injected"
-                else "GNSS receiver restarted (Verify Precise Location & GPS are enabled)"
-            )
+            _userMessage.emit("GnssAgent pushed XtraRefresh + time assistance injection")
         }
     }
 
     fun coldStartGnssReceiver() {
-        val reset = repository.coldStartGnssReceiver()
+        repository.coldStartGnssReceiver()
         viewModelScope.launch {
-            _userMessage.emit(
-                if (reset) "Qualcomm A-GPS Cold Reset (delete_aiding_data) + Fresh XTRA Ephemeris Injected"
-                else "GNSS Cold Reset triggered (Verify Precise Location permission)"
-            )
+            _userMessage.emit("GnssAgent pushed ColdStartReset (delete_aiding_data + XTRA)")
         }
     }
 
@@ -235,7 +271,7 @@ class SignalScopeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun updateCellularCarrierConfig(
         feedbackMessage: String? = null,
-        transform: (com.example.data.model.CellularCarrierConfig) -> com.example.data.model.CellularCarrierConfig
+        transform: (CellularCarrierConfig) -> CellularCarrierConfig
     ) {
         repository.updateCellularCarrierConfig(transform)
         if (feedbackMessage != null) {

@@ -1,5 +1,6 @@
 package com.example.data.telemetry
 
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -454,6 +455,7 @@ class WifiTelemetryProvider(private val context: Context) {
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun processScanResults() {
         scope.launch {
             try {

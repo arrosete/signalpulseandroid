@@ -96,7 +96,11 @@ class BluetoothTelemetryProvider(private val context: Context) {
                 addAction("android.bluetooth.device.action.BATTERY_LEVEL_CHANGED")
                 addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             }
-            context.registerReceiver(receiver, filter)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
         } catch (_: Exception) {}
 
         refreshStatus()
@@ -110,9 +114,10 @@ class BluetoothTelemetryProvider(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    @SuppressLint("MissingPermission")
     fun refreshStatus() {
         val isEnabled = adapter?.isEnabled == true
-        val localName = try { adapter?.name ?: "Android Device" } catch (_: Exception) { "Android Device" }
+        val localName = try { adapter?.name ?: "Android Device" } catch (_: SecurityException) { "Android Device" } catch (_: Exception) { "Android Device" }
         _bluetoothState.value = _bluetoothState.value.copy(
             isSupported = adapter != null,
             isEnabled = isEnabled,

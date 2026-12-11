@@ -1,0 +1,6 @@
+{
+  "name": "SignalScope",
+  "description": "Advanced wireless signal monitor for Wi-Fi, Cellular, GNSS, and Bluetooth with signal metrics and connection logging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

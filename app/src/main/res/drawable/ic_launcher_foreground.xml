@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer signal arc -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M 33,39 A 30,30 0 0,1 75,39" />
+    <!-- Middle signal arc -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0EA5E9"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M 40,47 A 20,20 0 0,1 68,47" />
+    <!-- Inner signal arc -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0284C7"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M 47,55 A 10,10 0 0,1 61,55" />
+    <!-- Center pulse beacon dot -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M 54,61 A 3,3 0 1,0 54,67 A 3,3 0 1,0 54,61" />
+    <!-- Tower mast -->
+    <path
+        android:strokeColor="#E2E8F0"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M 54,67 L 54,82" />
+    <!-- Tower base legs -->
+    <path
+        android:strokeColor="#94A3B8"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M 44,82 L 54,69 L 64,82 M 48,77 L 60,77" />
+    <!-- Satellite beacon accent star -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M 74,27 L 75.5,31 L 79.5,32.5 L 75.5,34 L 74,38 L 72.5,34 L 68.5,32.5 L 72.5,31 Z" />
+</vector>
